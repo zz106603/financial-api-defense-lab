@@ -1,47 +1,135 @@
-# financial-api-defense-lab
-금융 API 접근 제어 및 이상 접근 탐지·검증 실험 환경
+# Financial API Defense Lab
 
-## 개발 시작
+**금융 API에서 고객은 본인 계좌만, 제휴사는 위임받은 계좌와 데이터만 조회하도록 설계하고 검증한 백엔드 프로젝트입니다.**
 
-현재는 금융정보 조회·권한 부여/회수, 감사·R-01 탐지와 결함 주입 Evals4개를 구현하고 원격 CI·Evals 실행까지 확인한 상태다. [MVP 검증 현황과 남은 범위](docs/mvp-status.md)에 따라 Agent 작업 효율 측정 등 미완료 항목을 별도로 관리한다.
+고객이 제휴사에 계좌 조회를 위임하는 상황을 합성 데이터로 재현합니다. 고객은 본인 계좌를 조회하고 위임을 부여하거나 회수합니다. 제휴사는 위임받은 계좌와 조회 범위 안에서만 금융정보를 받습니다. 운영자는 Grafana에서 접근 기록과 반복 위반 알림을 확인합니다.
 
-- Java 21과 Gradle Wrapper로 빌드한다.
-- Spring Boot, MyBatis, PostgreSQL, Flyway 의존성을 구성한다.
-- 로컬 PostgreSQL은 Docker Compose로 실행한다.
-- JUnit·Testcontainers로 기본 통합 테스트를 실행하고 GitHub Actions에서 빌드·테스트한다.
-- Flyway로 7개 업무 테이블을 생성하고 모듈별 Java 모델·XML Mapper를 제공한다.
-- 실제 PostgreSQL에서 무결성, 소유권·위임 권한별 조회 SQL, 동시 활성 권한 중복 방지와 회수 후 재조회를 검증한다.
-- Spring Security Resource Server로 RS256 JWT를 검증하고 고객·제휴사의 DB UUID와 유형을 요청 주체로 전달한다.
-- `GET /api/v1/accounts/{accountId}`와 `/transactions`에서 고객 소유권 또는 제휴사의 개별 활성 권한을 조회 SQL에서 검증한다.
-- 조회 허용·거부를 응답 전에 별도 트랜잭션으로 감사하고, 감사 저장 실패 시 금융정보를 반환하지 않는다.
-- 기동 시 RSA 공개키·JWT issuer/audience와 감사 가명화용 외부 HMAC 비밀키가 필요하다. 개인키·토큰 발급 API는 포함하지 않는다.
-- 권한 변경과 성공 감사는 원자적으로 처리하고, 접근 거부 감사는 독립 저장한다. 기존 필수 감사 실패는503이며 새 인증/입력 오류 감사 실패는401/400을 유지한다.
-- R-01은30초마다 최근5분의 객체별 권한 위반을 집계하고5회·3계좌 이상이면 알림을 생성한다. 동일 주체·규칙은5분 억제 후 조건 재충족 시 재알림하며 자동 차단하지 않는다.
-- 개발 프로필의 JWT 발급·API 호출 도구와 격리된 [보안 Evals](docs/security-evals.md)를 제공한다.
+## 계좌 조회가 처리되는 과정
 
-설치 요건, 실행·종료 및 검증 명령은 [개발환경 안내](docs/development-environment.md)를 따른다.
-테스트 범위·실행 방법과 CI 동작은 [테스트 및 CI 안내](docs/testing-ci.md)를 따른다.
-
-## 로컬 API 확인
-
-Evals 전에 application-dev.yaml과 기존 Compose PostgreSQL로 실제 JWT·API·DB를 확인한다. 기존 테스트 Fixture를 재사용하며 프런트엔드·관리 API는 추가하지 않는다. [개발 환경 설정과 실행 순서](docs/local-development.md)를 따른다. 기본 보안 정책은5분을 유지하고 dev에서만30초로 단축한다.
-
-```powershell
-java scripts/DevTokens.java init .local-dev
-# 위 안내에 따라 환경변수 설정·bootRun·Fixture 적용 후 다른 터미널에서 실행
-.\scripts\dev-api.ps1 Access
-.\scripts\dev-api.ps1 Detection
+```mermaid
+flowchart TD
+    C["고객 · 제휴사<br/>JWT와 계좌 ID로 조회 요청"] --> T{"JWT 검증"}
+    T -->|실패| U["401 · 인증 실패"]
+    T -->|성공| P["PostgreSQL · 같은 SQL에서 계좌 조회와 인가<br/>고객 소유권 또는 제휴사 위임 확인"]
+    P --> A{"허용·거부 감사 기록 커밋"}
+    A -->|실패| S["503 · 금융정보 반환 차단"]
+    A -->|성공| D{"계좌 조회 허용?"}
+    D -->|예| OK["200 · 허용된 필드만 반환"]
+    D -->|아니요| F["404 · 계좌 없음 또는 권한 없음"]
+    A -->|"저장된 감사 기록"| M["반복 위반 탐지 · Grafana에서 확인"]
 ```
 
-## 보안 Evals
+### 사례로 보는 접근 제어
 
-기존 보안 테스트로 정상 기준선과 소유권·위임 계좌·회수·응답 필드 결함4개를 평가한다. 제품 코드와 분리된 임시 복사본에서만 주입하며 결과는 build/security-evals에 남긴다.
+고객이 제휴사에 **A 계좌의 기본정보 조회 권한**을 부여한 상황입니다.
 
-```powershell
-python -m unittest discover -s scripts/tests -p test_security_evals.py
-python scripts/security_evals.py
+| 요청 | 결과 | 확인하는 정책 |
+|---|---|---|
+| 고객이 본인 A 계좌 조회 | **200** | 고객의 계좌 소유권 |
+| 제휴사가 A 계좌 기본정보 조회 | **200** | 해당 계좌에 유효한 기본정보 조회 위임 |
+| 제휴사가 A 계좌 거래내역이나 위임받지 않은 B 계좌 조회 | **404** | 계좌와 조회 종류별 권한 확인 |
+| 고객이 위임을 회수한 뒤 제휴사가 기존 JWT로 A 계좌 조회 | **404** | 새 조회에 현재 위임 상태 반영 |
+| 허용된 조회에서 필수 감사 저장 실패 | **503** | 감사 커밋 전 금융정보 반환 차단 |
+
+이처럼 로그인한 사용자라도 요청한 계좌에 대한 권한을 별도로 확인해 객체 단위 접근 제어 실패(BOLA)를 방지합니다. 외부에는 미존재와 권한 부족을 동일한 404로 응답하고, 내부 감사에는 판단 사유를 기록합니다. [아키텍처](docs/v1/architecture.md) · [API 명세](docs/v1/api-spec.md)
+
+## 검증 근거
+
+- **전체 테스트 194개 통과.** 실제 PostgreSQL 18.1 통합 테스트 179개를 포함하며 실패·오류·건너뜀은 0건입니다. [2026-12-15 기준선 검증 기록](docs/v2/p1-00-baseline.md)
+- **기존 원격 Security Evals에서 결함 4개 모두 탐지.** 소유권, 위임 계좌, 권한 회수, 응답 필드 제한에 대한 테스트의 결함 탐지력을 평가했습니다. 현재 기준선 재검증에서는 정상 대조 테스트 12개가 통과했고, 결함별 실행은 미실행 상태입니다. [v1 원격 검증 결과](docs/v1/mvp-status.md)
+
+## 앞으로의 설계 · 고객 동의부터 제휴사 대응까지
+
+**목표는 고객이 허용한 데이터만 제공하고, 동의가 바뀌거나 제휴사가 정지되면 새 조회에 즉시 반영하는 것입니다.** 운영자는 접근 기록과 탐지 결과를 근거로 제휴사를 정지하고, 별도 승인과 새 인가를 거쳐 재개할 수 있도록 설계했습니다.
+
+### v2 목표 시스템 아키텍처
+
+```mermaid
+flowchart TB
+    USER["고객 브라우저"]
+    CLIENT["제휴사 서버 · OAuth 클라이언트"]
+    OPS["운영자"]
+
+    subgraph EDGE["외부 진입점"]
+        NG["Nginx · HTTPS · 1차 요청 제한"]
+    end
+
+    subgraph APP["인증과 금융 API"]
+        AS["OAuth 2.0 / OIDC 인증 서버"]
+        API["Spring 금융 API · JWT 검증 · 객체 인가"]
+    end
+
+    subgraph STORE["저장소 · 서비스별 DB 권한"]
+        AUTHDB[("인증 서버 전용 DB")]
+        DB[("PostgreSQL · 계좌, 동의, 필수 감사")]
+    end
+
+    subgraph MON["수집과 관측"]
+        WORKER["감사 전달 · 이상 탐지"]
+        ALLOY["Grafana Alloy"]
+        LOKI["Loki · 중앙 로그"]
+        GRAFANA["Grafana · 운영 대시보드"]
+    end
+
+    USER -->|"로그인·동의"| NG
+    CLIENT -->|"토큰 교환·금융 조회"| NG
+    NG --> AS
+    NG --> API
+    AS --> AUTHDB
+    AS -->|"내부 동의 확인"| API
+    API -->|"현재 동의 확인·감사 저장"| DB
+    DB -->|"커밋된 감사 이벤트"| WORKER
+    WORKER -->|"감사 이벤트 전달"| LOKI
+    NG -.->|"운영 로그"| ALLOY
+    AS -.->|"운영 로그"| ALLOY
+    ALLOY --> LOKI
+    GRAFANA -->|"로그 조회"| LOKI
+    GRAFANA -->|"제한된 감사·탐지 조회"| DB
+    OPS -->|"접근이 제한된 대시보드"| GRAFANA
+    OPS -->|"격리된 운영 경로 · 정지·재개"| API
 ```
 
-## 로컬 보안 모니터링
+Nginx가 외부 요청을 받고, 인증 서버가 토큰을 발급하며, 금융 API가 현재 동의를 확인해 접근을 결정합니다. 필수 감사의 원본은 PostgreSQL에 커밋합니다. 중앙 수집은 별도 경로에서 처리하고, 대시보드는 조회 권한으로 접근합니다. [구성 요소별 책임](docs/v2/architecture.md) · [감사·운영 설계](docs/v2/operations.md)
 
-[Grafana 실행 안내](docs/grafana-monitoring.md)에 따라 선택형 monitoring 프로필을 시작한다. 기존 감사·R-01 알림·억제 상태3개 테이블만 전용 읽기 계정으로 조회하며 localhost3000에서 허용/거부·최근5분 무단 접근·정책창·억제/재알림을 확인한다. 별도 관제 API나 수집 서버는 사용하지 않는다.
+### 동의 승인부터 운영 대응까지
+
+```mermaid
+flowchart TD
+    A["고객 · 계좌, 데이터 범위, 기간 확인 후 동의"]
+    B["인증 서버 · 동의 버전과 OAuth 클라이언트를 연결하고 토큰 발급"]
+    C["제휴사 · 토큰으로 금융 API 조회 요청"]
+    D["금융 API · 토큰 검증 후 같은 SQL에서 현재 동의, 계좌 범위, 제휴사 상태 확인"]
+    E["PostgreSQL · 허용 또는 거부를 필수 감사로 저장"]
+    F["API 응답 · 감사 커밋 후 허용 데이터 또는 거부 응답"]
+    G["중앙 수집·탐지 · 운영자가 이상 징후 확인"]
+    H["운영자 · 제휴사 정지 또는 별도 승인 후 재개"]
+    A --> B
+    B --> C
+    C --> D
+    D --> E
+    E --> F
+    E -->|"비동기 전달"| G
+    G --> H
+    H -->|"상태 변경을 새 조회에 반영"| D
+```
+
+| 영역 | 현재 구현 | v2에서 추가하는 것 | 설계 목표 |
+|---|---|---|---|
+| 인증과 위임 | JWT 검증과 계좌별 권한 부여 | OAuth 2.0/OIDC 인가 흐름에서 고객이 본 동의 버전과 제휴 클라이언트를 토큰 발급에 연결 | 누가 어떤 제휴사에 무엇을 허용했는지 추적 |
+| 금융정보 조회 | 소유권 또는 활성 위임을 조회 SQL에서 검증 | 같은 SQL에서 동의 버전·기간·필드 범위와 제휴사·클라이언트 상태 확인 | 철회·만료·정지 이후 시작한 조회 차단 |
+| API 보호 | 요청 입력 검증과 조회 범위 제한 | API 진입점과 제휴사·클라이언트별 호출량 제한 | 과도한 호출이 서비스에 주는 영향 제한 |
+| 감사와 대응 | PostgreSQL 필수 감사, 반복 위반 탐지, Grafana 조회 | 감사 이벤트 중앙 수집, 탐지 규칙 확장, 제휴사 정지와 승인된 재개 | 탐지 근거에서 운영 조치까지 추적하고 재개 후 구 토큰의 재사용 차단 |
+
+**진행 상태** · 상세 설계와 개발 계획 승인 완료. P1-00 기준선은 부분 검증 상태이며, 위 흐름은 구현 계획입니다. [v2 상세 설계](docs/v2/README.md) · [개발 로드맵](docs/v2/roadmap.md)
+
+## 로컬에서 확인하기
+
+**기술 스택** · Java 21 · Spring Boot · Spring Security · MyBatis · PostgreSQL · Flyway · Testcontainers · Docker Compose · Grafana
+
+JDK 21과 Docker 엔진을 준비한 뒤 전체 테스트를 실행합니다.
+
+```powershell
+.\gradlew.bat test --no-daemon
+```
+
+[개발환경 설정](docs/v1/development-environment.md) · [합성 데이터로 API 시연](docs/v1/local-development.md) · [Grafana 시연](docs/v1/grafana-monitoring.md) · [테스트와 CI](docs/v1/testing-ci.md)
