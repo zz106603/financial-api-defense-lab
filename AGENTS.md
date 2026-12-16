@@ -28,7 +28,7 @@ Java 21·Spring Boot·Spring Security JWT·MyBatis·PostgreSQL 기반 금융 API
 
 ## 3. 보안 개발 원칙
 
-보안 정책의 기준은 [security-requirements.md](docs/security-requirements.md)의 INV-01~07 및 SEC-01~12다.
+보안 정책의 기준은 [security-requirements.md](docs/v1/security-requirements.md)의 INV-01~07 및 SEC-01~12다.
 
 - 인증 성공만으로 금융정보 접근을 허용하지 않는다.
 - 객체 소유권·제휴사 위임 권한·조회 범위를 서버에서 검증한다.
