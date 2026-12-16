@@ -6,18 +6,7 @@
 
 ## 계좌 조회가 처리되는 과정
 
-```mermaid
-flowchart TD
-    C["고객 · 제휴사<br/>JWT와 계좌 ID로 조회 요청"] --> T{"JWT 검증"}
-    T -->|실패| U["401 · 인증 실패"]
-    T -->|성공| P["PostgreSQL · 같은 SQL에서 계좌 조회와 인가<br/>고객 소유권 또는 제휴사 위임 확인"]
-    P --> A{"허용·거부 감사 기록 커밋"}
-    A -->|실패| S["503 · 금융정보 반환 차단"]
-    A -->|성공| D{"계좌 조회 허용?"}
-    D -->|예| OK["200 · 허용된 필드만 반환"]
-    D -->|아니요| F["404 · 계좌 없음 또는 권한 없음"]
-    A -->|"저장된 감사 기록"| M["반복 위반 탐지 · Grafana에서 확인"]
-```
+![계좌 조회 과정. JWT 검증, 소유권·위임 확인, 필수 감사 후 응답](docs/images/account-access-flow.png)
 
 ### 사례로 보는 접근 제어
 
@@ -44,74 +33,13 @@ flowchart TD
 
 ### v2 목표 시스템 아키텍처
 
-```mermaid
-flowchart TB
-    USER["고객 브라우저"]
-    CLIENT["제휴사 서버 · OAuth 클라이언트"]
-    OPS["운영자"]
+![v2 목표 아키텍처. Nginx, 인증 서버, 금융 API, 저장소, 감사·로그와 Grafana](docs/images/v2-system-architecture.png)
 
-    subgraph EDGE["외부 진입점"]
-        NG["Nginx · HTTPS · 1차 요청 제한"]
-    end
-
-    subgraph APP["인증과 금융 API"]
-        AS["OAuth 2.0 / OIDC 인증 서버"]
-        API["Spring 금융 API · JWT 검증 · 객체 인가"]
-    end
-
-    subgraph STORE["저장소 · 서비스별 DB 권한"]
-        AUTHDB[("인증 서버 전용 DB")]
-        DB[("PostgreSQL · 계좌, 동의, 필수 감사")]
-    end
-
-    subgraph MON["수집과 관측"]
-        WORKER["감사 전달 · 이상 탐지"]
-        ALLOY["Grafana Alloy"]
-        LOKI["Loki · 중앙 로그"]
-        GRAFANA["Grafana · 운영 대시보드"]
-    end
-
-    USER -->|"로그인·동의"| NG
-    CLIENT -->|"토큰 교환·금융 조회"| NG
-    NG --> AS
-    NG --> API
-    AS --> AUTHDB
-    AS -->|"내부 동의 확인"| API
-    API -->|"현재 동의 확인·감사 저장"| DB
-    DB -->|"커밋된 감사 이벤트"| WORKER
-    WORKER -->|"감사 이벤트 전달"| LOKI
-    NG -.->|"운영 로그"| ALLOY
-    AS -.->|"운영 로그"| ALLOY
-    ALLOY --> LOKI
-    GRAFANA -->|"로그 조회"| LOKI
-    GRAFANA -->|"제한된 감사·탐지 조회"| DB
-    OPS -->|"접근이 제한된 대시보드"| GRAFANA
-    OPS -->|"격리된 운영 경로 · 정지·재개"| API
-```
-
-Nginx가 외부 요청을 받고, 인증 서버가 토큰을 발급하며, 금융 API가 현재 동의를 확인해 접근을 결정합니다. 필수 감사의 원본은 PostgreSQL에 커밋합니다. 중앙 수집은 별도 경로에서 처리하고, 대시보드는 조회 권한으로 접근합니다. [구성 요소별 책임](docs/v2/architecture.md) · [감사·운영 설계](docs/v2/operations.md)
+Nginx가 외부 요청을 받고, 인증 서버가 토큰을 발급하며, 금융 API가 현재 동의를 확인해 접근을 결정합니다. 필수 감사의 원본은 PostgreSQL에 커밋합니다. 중앙 수집은 별도 경로에서 처리하고, 대시보드는 조회 권한으로 접근하고, 제휴사 정지·재개는 격리된 운영 경로에서 처리합니다. [구성 요소별 책임](docs/v2/architecture.md) · [감사·운영 설계](docs/v2/operations.md)
 
 ### 동의 승인부터 운영 대응까지
 
-```mermaid
-flowchart TD
-    A["고객 · 계좌, 데이터 범위, 기간 확인 후 동의"]
-    B["인증 서버 · 동의 버전과 OAuth 클라이언트를 연결하고 토큰 발급"]
-    C["제휴사 · 토큰으로 금융 API 조회 요청"]
-    D["금융 API · 토큰 검증 후 같은 SQL에서 현재 동의, 계좌 범위, 제휴사 상태 확인"]
-    E["PostgreSQL · 허용 또는 거부를 필수 감사로 저장"]
-    F["API 응답 · 감사 커밋 후 허용 데이터 또는 거부 응답"]
-    G["중앙 수집·탐지 · 운영자가 이상 징후 확인"]
-    H["운영자 · 제휴사 정지 또는 별도 승인 후 재개"]
-    A --> B
-    B --> C
-    C --> D
-    D --> E
-    E --> F
-    E -->|"비동기 전달"| G
-    G --> H
-    H -->|"상태 변경을 새 조회에 반영"| D
-```
+![v2 요청 흐름. 고객 동의부터 토큰 발급, 조회, 감사와 운영 대응까지](docs/images/v2-consent-flow.png)
 
 | 영역 | 현재 구현 | v2에서 추가하는 것 | 설계 목표 |
 |---|---|---|---|
