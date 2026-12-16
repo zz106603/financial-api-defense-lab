@@ -91,7 +91,7 @@ CI 및 보안 테스트 변경은 AGENTS.md의 High 위험도 기준을 따르�
 
 ## 5. 6단계 권한 변경 검증
 
-구현 계획은 [제휴사 권한 부여·회수](superpowers/plans/2026-11-13-partner-grants.md)를 따른다. AccessGrantApiIntegrationTest는 실제 서명 JWT의 API 계약·인가·감사 원자성을 검증하고, AccessGrantConcurrencyIntegrationTest는 별도 연결의 실제 대기를 pg_blocking_pids로 확인한다. 테스트 전용 interceptor와 DB 트리거는 반환 경계 동기화·실패 주입에만 사용하고 제품 잠금이나 Mapper 모킹을 추가하지 않는다.
+구현 계획은 [제휴사 권한 부여·회수](../superpowers/plans/2026-11-13-partner-grants.md)를 따른다. AccessGrantApiIntegrationTest는 실제 서명 JWT의 API 계약·인가·감사 원자성을 검증하고, AccessGrantConcurrencyIntegrationTest는 별도 연결의 실제 대기를 pg_blocking_pids로 확인한다. 테스트 전용 interceptor와 DB 트리거는 반환 경계 동기화·실패 주입에만 사용하고 제품 잠금이나 Mapper 모킹을 추가하지 않는다.
 
 - 실제 서명 JWT로 CUSTOMER만 본인 계좌 권한을 부여·회수하며 PARTNER·타인 계좌 변경은 거부한다. 인증된 PARTNER 역할 거부도 독립 감사하며 해당 감사 실패는 503이다.
 - 반복 DELETE는 소유권·계좌/grant 관계 확인 후 204, 미존재/무권한은 404다. 기존 revoked_at을 유지한다.
